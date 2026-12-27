@@ -112,3 +112,33 @@ test('early close rejects a partially written batch without replay', async t => 
         ['IRCODE PLAY', 'IRCODE PAUSE']), /disconnected/);
     assert.deepEqual(box.commands, ['IRCODE PLAY']);
 });
+
+test('reject invalid batches before transmitting any commands', async t => {
+    const box = await device(t);
+    for (const batch of ['SETCH 101', ['IRCODE PLAY', 'SETCH 202\rIRCODE UP'], [''], [42]]) {
+        await assert.rejects(tivo.sendCommands(box.config, batch), TypeError);
+    }
+    const { errors } = await legacy(box.config, ['IRCODE UP\n']);
+    assert.ok(errors[0][0] instanceof TypeError);
+    assert.deepEqual(box.commands, []);
+});
+
+test('ignore partial frames and keep malformed status as raw text', async t => {
+    const box = await device(t, { onConnect(socket) {
+        socket.end('CH_STATUS 202\rCH_STATUS\rCH_STA');
+    } });
+    assert.deepEqual(await tivo.sendCommands(box.config, []),
+        [{ raw: 'CH_STATUS 202' }, { raw: 'CH_STATUS' }]);
+});
+
+test('remote rejects invalid commands and handles invalid ports via events', async t => {
+    const box = await device(t);
+    const remote = new tivo.remote({ ...box.config, reconnect: 0 });
+    t.after(() => remote.disconnect());
+    await once(remote, 'connect');
+    assert.equal(await new Promise(resolve => remote.sendCommand('UP\rDOWN', resolve)), false);
+    const invalid = new tivo.remote({ ...box.config, port: -1, reconnect: 0 });
+    const [error] = await once(invalid, 'error');
+    assert.equal(error.code, 'ERR_SOCKET_BAD_PORT');
+    assert.deepEqual(box.commands, []);
+});
