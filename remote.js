@@ -1,94 +1,62 @@
-"use strict";
+'use strict';
 
-var net = require('net');
-var util = require('util');
-var events = require('events');
+const net = require('node:net');
+const { EventEmitter } = require('node:events');
+const receive = require('./protocol');
 
-var TiVoRemote = function(config) {
-    var that = this;
-
-    config = config || {};
-    config.port = typeof config.port === 'undefined' ? 31339 : config.port;
-    config.reconnect = typeof config.reconnect === 'undefined' ? 5000 : config.reconnect;
-
-    var client = new net.Socket();
-    var connected = false;
-    var on = false;
-
-    client.on('close', function() {
-        connected = false;
-        that.emit('disconnect');
-
-        if (config.reconnect > 0) {
-            setTimeout(function() {
-                that.connect();
-            }, config.reconnect);
-        }
-    });
-
-    client.on('connect', function() {
-        connected = true;
-        that.emit('connect');
-    });
-
-    client.on('error', function(e) {
-        connected = false;
-        that.emit('error', e);
-        client.destroy();
-    });
-
-    var data = "";
-    client.on('data', function(d) {
-        data += d;
-
-        while (true) {
-            var newline = data.indexOf("\r");
-            if (newline > -1) {
-                var thisData = data.slice(0, newline);
-                data = data.slice(newline + 1);
-
-                if (thisData.startsWith("CH_STATUS")) {
-                    var split = thisData.split(" ");
-                    that.emit('channel', split[1]);
-                    continue;
-                }
-
-                that.emit('error', 'Unhandled command! (' + thisData + ')');
-            } else {
-                break;
-            }
-        }
-    });
-
-    this.connect = function() {
-        if (connected) {
-            return;
-        }
-
-        that.emit('connecting');
-        client.connect(config.port, config.ip);
+class TiVoRemote extends EventEmitter {
+    constructor(config) {
+        super();
+        this.config = { port: 31339, reconnect: 5000, ...config };
+        this.timer = setTimeout(() => this.connect(), 0);
     }
 
-    this.sendCommand = function(command, callback) {
-        if (!connected) {
-            if (typeof callback === 'function') {
-                callback(false);
+    connect() {
+        clearTimeout(this.timer);
+        if (this.socket) return;
+        this.stopped = false;
+        const socket = new net.Socket();
+        this.socket = socket;
+        socket.on('connect', () => {
+            this.connected = true;
+            this.emit('connect');
+        });
+        socket.on('error', error => {
+            this.connected = false;
+            this.emit('error', error);
+        });
+        socket.on('close', () => {
+            this.socket = null;
+            this.connected = false;
+            if (!this.stopped && this.config.reconnect > 0) {
+                this.timer = setTimeout(() => this.connect(), this.config.reconnect);
             }
+            this.emit('disconnect');
+        });
+        receive(socket, response => {
+            if (response.channel) this.emit('channel', response.channel);
+            else this.emit('error', 'Unhandled command! (' + response.raw + ')');
+        });
+        this.emit('connecting');
+        if (!this.stopped) socket.connect(this.config.port, this.config.ip);
+    }
+
+    disconnect() {
+        this.stopped = true;
+        this.connected = false;
+        clearTimeout(this.timer);
+        if (this.socket) this.socket.destroy();
+    }
+
+    sendCommand(command, callback) {
+        if (!this.connected) {
+            if (callback) callback(false);
             return;
         }
-
-        client.write(command + '\r', 'UTF8', function() {
-            if (typeof callback === 'function') {
-                callback(true);
-            }
+        this.socket.write(command + '\r', error => {
+            if (callback) callback(!error);
         });
     }
-
-    setTimeout(function() {
-        that.connect();
-    }, 0);
 }
-
-util.inherits(TiVoRemote, events.EventEmitter);
 
 module.exports = TiVoRemote;

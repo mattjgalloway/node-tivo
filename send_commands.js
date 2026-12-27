@@ -1,130 +1,93 @@
-"use strict";
+'use strict';
 
-var constants = require('./constants');
+const net = require('node:net');
+const receive = require('./protocol');
 
-var net = require('net');
-var util = require('util');
+function batch(config, commands, complete) {
+    const { ip, port = 31339, attempts = 5, timeout = 10000,
+        retryDelay = 1000, commandDelay = 1000, responseWait = 1000 } = config || {};
+    const queue = commands.slice();
+    const responses = [];
+    const errors = [];
+    let timer;
+    let socket;
+    let finished = false;
 
-var TiVoConnection = function(config, commands, callback) {
-    var that = this;
-
-    config = config || {};
-    config.port = typeof config.port === 'undefined' ? 31339 : config.port;
-    config.attempts = typeof config.attempts === 'undefined' ? 5 : config.attempts;
-    config.attempts = config.attempts > 0 ? config.attempts : 1;
-
-    var client = new net.Socket();
-
-    var connected = false;
-    var commandsToSend = commands;
-    var responses = [];
-    var errors = [];
-
-    var attempts = config.attempts;
-    this.attemptConnect = function() {
-        if (!connected && attempts > 0) {
-            setTimeout(function() {
-                that.connect();
-            }, 1000);
-            attempts--;
-            return true;
-        } else {
-            return false;
-        }
+    function finish(failed) {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        if (socket) socket.destroy();
+        complete(responses, failed ? [errors] : null);
     }
 
-    this.connect = function() {
-        if (connected) {
-            return;
-        }
-        client.connect(config.port, config.ip);
-        client.setTimeout(10000);
-    }
+    function connect() {
+        if (finished || (socket && !socket.destroyed)) return;
+        clearTimeout(timer);
+        let connected = false;
+        let sentCount = 0;
+        const client = new net.Socket();
+        socket = client;
+        receive(client, response => responses.push(response));
 
-    client.on('close', function(hadError) {
-        if (hadError) return;
-        if (!that.attemptConnect()) {
-            callback(responses, null);
-        }
-    });
-    client.on('error', function(error) {
-        errors.push(error);
-        if (!that.attemptConnect()) {
-            callback(responses, [errors]);
-        }
-    });
-    client.on('connect', function() {
-        connected = true;
-        that.sendNextCommand();
-    });
-    client.on('timeout', function() {
-        client.destroy();
-    });
-
-    var parseResponseMessage = function(message) {
-        var response = {
-            raw: message,
-        };
-        var split = message.split(" ");
-        var type = split[0];
-        switch (type) {
-            case constants.ResponseType.CH_STATUS:
-                response.channel = split[1];
-                response.channelStatusReason = split[split.length - 1];
-                if (split.length == 4) {
-                    response.subChannel = split[2];
-                }
-                break;
-            case constants.ResponseType.CH_FAILED:
-                response.reason = split[1];
-                break;
-            default:
-                break;
-        }
-        return response;
-    };
-
-    var data = "";
-    client.on('data', function(d) {
-        data += d;
-
-        while (true) {
-            var newline = data.indexOf("\r");
-            if (newline > -1) {
-                var thisData = data.slice(0, newline);
-                data = data.slice(newline + 1);
-                responses.push(parseResponseMessage(thisData));
-            } else {
-                break;
+        function send(index) {
+            if (client.destroyed) return;
+            if (index === queue.length) {
+                timer = setTimeout(() => finish(false), responseWait);
+                return;
             }
+            client.write(queue[index] + '\r', error => {
+                if (!error && !client.destroyed) {
+                    sentCount = index + 1;
+                    timer = setTimeout(() => send(index + 1), commandDelay);
+                }
+            });
         }
-    });
 
-    this.disconnect = function() {
-        if (!connected) {
-            return;
-        }
-        client.destroy();
-    }
-
-    this.sendNextCommand = function() {
-        var command = commandsToSend.shift();
-        if (typeof command === 'undefined') {
-            setTimeout(function() {
-                that.disconnect();
-            }, 1000);
-            return;
-        }
-        client.write(command + '\r', 'UTF8', function() {
-            setTimeout(function() {
-                that.sendNextCommand();
-            }, 1000);
+        client.once('connect', () => {
+            connected = true;
+            send(0);
         });
+        client.once('error', error => errors.push(error));
+        client.once('close', hadError => {
+            if (finished || client !== socket) return;
+            clearTimeout(timer);
+            // Once connected, retrying could repeat a standby toggle.
+            if (!connected && errors.length < attempts && hadError) {
+                timer = setTimeout(connect, retryDelay);
+            } else {
+                if (!hadError && sentCount < queue.length) {
+                    errors.push(new Error('TiVo disconnected before command batch completed'));
+                    return finish(true);
+                }
+                finish(hadError);
+            }
+        });
+        try {
+            client.setTimeout(timeout, () => {
+                client.destroy(Object.assign(new Error('TiVo socket timeout'), { code: 'ETIMEDOUT' }));
+            });
+            client.connect(port, ip);
+        } catch (error) {
+            errors.push(error);
+            finish(true);
+        }
     }
 
-    setTimeout(function() {
-        that.connect();
-    }, 0);
+    timer = setTimeout(connect, 0);
+    return { connect, disconnect: () => finish(false) };
 }
 
-module.exports = TiVoConnection;
+module.exports = function sendCommands(config, commands, callback) {
+    if (typeof callback === 'function') {
+        const control = batch(config, commands, callback);
+        if (new.target) Object.assign(this, control);
+        return;
+    }
+    return new Promise((resolve, reject) => {
+        batch(config, commands, (responses, errors) => {
+            if (errors) reject(errors[0].at(-1));
+            else resolve(responses);
+        });
+    });
+};
