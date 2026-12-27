@@ -6,7 +6,7 @@ const receive = require('./protocol');
 function batch(config, commands, complete) {
     const { ip, port = 31339, attempts = 5, timeout = 10000,
         retryDelay = 1000, commandDelay = 1000, responseWait = 1000 } = config || {};
-    const queue = commands.slice();
+    const queue = Array.isArray(commands) ? [...commands] : null;
     const responses = [];
     const errors = [];
     let timer;
@@ -74,7 +74,12 @@ function batch(config, commands, complete) {
         }
     }
 
-    timer = setTimeout(connect, 0);
+    if (!queue || !queue.every(receive.validCommand)) {
+        errors.push(new TypeError('Expected an array of single-line commands'));
+        queueMicrotask(() => finish(true));
+    } else {
+        timer = setTimeout(connect, 0);
+    }
     return { connect, disconnect: () => finish(false) };
 }
 

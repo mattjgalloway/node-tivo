@@ -38,7 +38,13 @@ class TiVoRemote extends EventEmitter {
             else this.emit('error', 'Unhandled command! (' + response.raw + ')');
         });
         this.emit('connecting');
-        if (!this.stopped) socket.connect(this.config.port, this.config.ip);
+        if (this.stopped) return;
+        try {
+            socket.connect(this.config.port, this.config.ip);
+        } catch (error) {
+            this.stopped = true;
+            socket.destroy(error);
+        }
     }
 
     disconnect() {
@@ -49,7 +55,7 @@ class TiVoRemote extends EventEmitter {
     }
 
     sendCommand(command, callback) {
-        if (!this.connected) {
+        if (!this.connected || !receive.validCommand(command)) {
             if (callback) callback(false);
             return;
         }
