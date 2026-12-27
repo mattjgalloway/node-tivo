@@ -49,3 +49,7 @@ Call `remote.sendCommand('IRCODE PLAY', callback)` while connected. The callback
 ## Shared device operations
 
 Use one `new tivo.Device(box)` per DVR. Its Promise methods `power()`, `setPower(boolean)`, `channel()`, `tune(202)` and `key('PLAY')` run serially. A silent connection is interpreted as standby, while connection errors reject. Power changes send one STANDBY toggle and verify the result. Test this assumption on your model. A device defaults to one connection attempt and a 3000 ms inactivity timeout.
+
+## Release checks
+
+Run the Test workflow manually on GitHub or push a version tag starting with `v`. After all test jobs succeed, the workflow attaches an npm archive to the run. Publication is a separate step.

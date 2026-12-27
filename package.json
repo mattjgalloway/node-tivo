@@ -4,7 +4,7 @@
   "description": "Node.js library for controlling a TiVo DVR system.",
   "main": "index.js",
   "scripts": {
-    "test": "node --test test/*.test.js",
+    "test": "node --test test/client.test.js test/device.test.js",
     "simulator": "node test/simulator.js"
   },
   "repository": {
@@ -19,5 +19,9 @@
   "license": "MIT",
   "engines": {
     "node": ">=18"
-  }
+  },
+  "files": [
+    "*.js",
+    "test/"
+  ]
 }
