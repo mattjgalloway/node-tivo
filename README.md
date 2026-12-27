@@ -45,3 +45,7 @@ process.once('SIGINT', () => remote.disconnect());
 ```
 
 Call `remote.sendCommand('IRCODE PLAY', callback)` while connected. The callback reports whether the socket write succeeded. A reconnect interval of zero disables automatic reconnects. Calling `disconnect()` stops retries until you call `connect()`.
+
+## Shared device operations
+
+Use one `new tivo.Device(box)` per DVR. Its Promise methods `power()`, `setPower(boolean)`, `channel()`, `tune(202)` and `key('PLAY')` run serially. A silent connection is interpreted as standby, while connection errors reject. Power changes send one STANDBY toggle and verify the result. Test this assumption on your model. A device defaults to one connection attempt and a 3000 ms inactivity timeout.
